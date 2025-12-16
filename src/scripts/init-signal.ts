@@ -4,7 +4,7 @@ import path from 'path';
 
 const CONTAINER_NAME = 'signal-api';
 const IMAGE_NAME = 'bbernhard/signal-cli-rest-api';
-const PORT = 8080;
+const PORT = parseInt(process.env.SIGNAL_API_PORT || '8081', 10);
 
 // Cross-platform path to local share
 const hostVolPath = path.join(os.homedir(), '.local', 'share', 'signal-api');
@@ -29,7 +29,8 @@ try {
     // 3. If inspect fails, container doesn't exist. Create it.
     console.log(`🆕 Container '${CONTAINER_NAME}' not found. Creating...`);
     
-    const cmd = `docker run -d --name ${CONTAINER_NAME} -p ${PORT}:${PORT} -v "${hostVolPath}:${containerVolPath}" -e MODE=json-rpc ${IMAGE_NAME}`;
+    // Signal API listens on port 8080 inside container, map to host port
+    const cmd = `docker run -d --name ${CONTAINER_NAME} -p ${PORT}:8080 -v "${hostVolPath}:${containerVolPath}" -e MODE=json-rpc ${IMAGE_NAME}`;
     
     execSync(cmd, { stdio: 'inherit' });
   }

@@ -18,7 +18,7 @@ import { WhatsAppTracker, ProbeMethod } from './tracker.js';
 import { SignalTracker, getSignalAccounts, checkSignalNumber } from './signal-tracker.js';
 
 // Configuration
-const SIGNAL_API_URL = process.env.SIGNAL_API_URL || 'http://localhost:8080';
+const SIGNAL_API_URL = process.env.SIGNAL_API_URL || 'http://localhost:8081';
 
 const app = express();
 app.use(cors());
@@ -102,6 +102,8 @@ connectToWhatsApp();
 let signalLinkingInProgress = false;
 let signalApiAvailable = false;
 let currentSignalQrUrl: string | null = null;
+let signalLinkingRetryCount = 0;
+let signalLinkingRetryTimeout: NodeJS.Timeout | null = null;
 
 // Check Signal API availability
 async function checkSignalApiAvailable(): Promise<boolean> {
@@ -151,7 +153,8 @@ async function checkSignalConnection() {
                 io.emit('signal-disconnected');
             }
             // No accounts - need to link, start QR code process
-            if (!signalLinkingInProgress) {
+            // Only retry if not already in progress and enough time has passed
+            if (!signalLinkingInProgress && !signalLinkingRetryTimeout) {
                 startSignalLinking();
             }
         }
@@ -176,15 +179,37 @@ async function startSignalLinking() {
         // Check if the QR endpoint is available
         const response = await fetch(`${SIGNAL_API_URL}/v1/qrcodelink?device_name=activity-tracker`);
         if (!response.ok) {
-            console.log('[SIGNAL] Failed to start linking:', response.status);
+            const errorText = await response.text().catch(() => 'Unknown error');
+            console.log(`[SIGNAL] Failed to start linking: ${response.status} - ${errorText}`);
+            
+            // Reset linking state
             signalLinkingInProgress = false;
+            
+            // Exponential backoff: wait 10s, 20s, 30s, then 60s max
+            const backoffDelay = Math.min(10000 * (signalLinkingRetryCount + 1), 60000);
+            signalLinkingRetryCount++;
+            
+            console.log(`[SIGNAL] Retrying in ${backoffDelay / 1000}s (attempt ${signalLinkingRetryCount})...`);
+            
+            signalLinkingRetryTimeout = setTimeout(() => {
+                signalLinkingRetryTimeout = null;
+                // Will be retried by checkSignalConnection on next interval
+            }, backoffDelay);
+            
             return;
+        }
+
+        // Success! Reset retry counter
+        signalLinkingRetryCount = 0;
+        if (signalLinkingRetryTimeout) {
+            clearTimeout(signalLinkingRetryTimeout);
+            signalLinkingRetryTimeout = null;
         }
 
         // signal-cli-rest-api returns the QR code as a PNG image directly
         // Send the URL to the frontend to display as an image
         currentSignalQrUrl = `${SIGNAL_API_URL}/v1/qrcodelink?device_name=activity-tracker&t=${Date.now()}`;
-        console.log('[SIGNAL] Emitting QR image URL:', currentSignalQrUrl);
+        console.log('[SIGNAL] QR code generated successfully');
         io.emit('signal-qr-image', currentSignalQrUrl);
 
         // Keep polling to check if linking completed
@@ -192,6 +217,15 @@ async function startSignalLinking() {
     } catch (err) {
         console.log('[SIGNAL] Error starting linking:', err);
         signalLinkingInProgress = false;
+        
+        // Same backoff logic for exceptions
+        const backoffDelay = Math.min(10000 * (signalLinkingRetryCount + 1), 60000);
+        signalLinkingRetryCount++;
+        console.log(`[SIGNAL] Retrying in ${backoffDelay / 1000}s (attempt ${signalLinkingRetryCount})...`);
+        
+        signalLinkingRetryTimeout = setTimeout(() => {
+            signalLinkingRetryTimeout = null;
+        }, backoffDelay);
     }
 }
 
@@ -222,9 +256,9 @@ async function pollSignalLinkingStatus() {
     }, 300000);
 }
 
-// Check Signal connection periodically
-checkSignalConnection();
-setInterval(checkSignalConnection, 5000);
+// Check Signal connection periodically (disabled - Signal not needed)
+// checkSignalConnection();
+// setInterval(checkSignalConnection, 5000);
 
 io.on('connection', (socket) => {
     console.log('Client connected');
